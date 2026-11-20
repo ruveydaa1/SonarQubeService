@@ -1,0 +1,13 @@
+# Build outputs
+bin/
+obj/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+
+# Local configuration and secrets
+appsettings.json
+appsettings.Development.json

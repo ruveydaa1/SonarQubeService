@@ -1,0 +1,6 @@
+@SonarQubeService_HostAddress = http://localhost:5264
+
+GET {{SonarQubeService_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
