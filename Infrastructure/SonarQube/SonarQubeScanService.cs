@@ -81,6 +81,16 @@ public class SonarQubeScanService : ISonarQubeService
                 new[] { "clone", "--depth", "1", request.Source, tempDirectory },
                 tempDirectory);
 
+            var commitOutput = await RunProcessAsync(
+                "git",
+                new[] { "rev-parse", "HEAD" },
+                tempDirectory);
+
+            _logger.LogInformation(
+                "SonarQube scan commit. AssetId: {AssetId}, Commit: {Commit}",
+                request.AssetId,
+                commitOutput.Trim());
+
             var buildTarget = FindBuildTarget(tempDirectory);
 
             if (buildTarget is null)
@@ -346,14 +356,14 @@ public class SonarQubeScanService : ISonarQubeService
             "SonarQube analysis did not finish within 10 minutes.");
     }
 
+
     private async Task<List<ScanFinding>> GetFindingsAsync(
         HttpClient client,
         string projectKey)
     {
         var findings = new List<ScanFinding>();
 
-        // Aynı kural birden fazla bulguda kullanılmış olabilir.
-        // Kural bilgilerini tekrar tekrar istememek için önbellek tutuyoruz.
+        // Aynı kural için tekrar API isteği atmamak amacıyla önbellek.
         var ruleMetadataCache = new Dictionary<string, RuleMetadata>(
             StringComparer.OrdinalIgnoreCase);
 
@@ -365,16 +375,24 @@ public class SonarQubeScanService : ISonarQubeService
         {
             var url =
                 $"api/issues/search?componentKeys={Uri.EscapeDataString(projectKey)}" +
+                $"&issueStatuses={Uri.EscapeDataString("OPEN,CONFIRMED")}" +
                 $"&p={page}&ps={pageSize}";
 
             var response = await client.GetAsync(url);
             response.EnsureSuccessStatusCode();
 
-            using var json = JsonDocument.Parse(
-                await response.Content.ReadAsStringAsync());
+            var responseContent = await response.Content.ReadAsStringAsync();
+
+            using var json = JsonDocument.Parse(responseContent);
 
             var root = json.RootElement;
             total = root.GetProperty("total").GetInt32();
+
+            _logger.LogInformation(
+                "SonarQube active issues retrieved. ProjectKey: {ProjectKey}, Page: {Page}, Total: {Total}",
+                projectKey,
+                page,
+                total);
 
             foreach (var issue in root.GetProperty("issues").EnumerateArray())
             {
@@ -399,6 +417,15 @@ public class SonarQubeScanService : ISonarQubeService
                     ? component[(separatorIndex + 1)..]
                     : component;
 
+                // Yeni SonarQube sürümlerinde issueStatus alanı kullanılır.
+                // Geriye dönük uyumluluk için status alanını da kontrol ediyoruz.
+                var status = GetString(issue, "issueStatus");
+
+                if (string.IsNullOrWhiteSpace(status))
+                {
+                    status = GetString(issue, "status");
+                }
+
                 var finding = new ScanFinding
                 {
                     CheckId = checkId,
@@ -413,7 +440,7 @@ public class SonarQubeScanService : ISonarQubeService
                     IssueType = issueType,
                     Category = GetCategory(issueType),
                     Severity = GetString(issue, "severity"),
-                    Status = GetString(issue, "status"),
+                    Status = status,
 
                     Cwe = ruleMetadata.Cwe,
                     Owasp = ruleMetadata.Owasp,
@@ -439,8 +466,6 @@ public class SonarQubeScanService : ISonarQubeService
 
         return findings;
     }
-
-
 
     private async Task<RuleMetadata> GetRuleMetadataAsync(
         HttpClient client,
